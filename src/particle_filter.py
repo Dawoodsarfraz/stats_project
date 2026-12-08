@@ -2,7 +2,7 @@ import numpy as np
 
 from .models import Control, GridMap, SensorReading
 from .motion_model import predict_pose
-from .sensor_model import _batch_raycast, likelihood
+from .sensor_model import _batch_raycast, likelihood, sensor_guided_poses
 
 
 class ParticleFilter:
@@ -65,7 +65,8 @@ class ParticleFilter:
         return False
 
     def update(self, reading: SensorReading, max_range: float = 5.0,
-               injection_fraction: float | None = None) -> float:
+               injection_fraction: float | None = None,
+               guided: bool = False) -> float:
         self.weights *= likelihood(self.map, self.poses, reading, max_range)
         total = float(np.sum(self.weights))
         if not np.isfinite(total) or total <= 1e-300:
@@ -77,10 +78,17 @@ class ParticleFilter:
         if fraction > 0:
             count = max(1, int(self.num_particles * fraction))
             indices = self.rng.choice(self.num_particles, count, replace=False)
-            for i in indices:
-                pose = self.map.random_free_pose(self.rng)
-                self.poses[i] = (pose.x, pose.y, pose.theta)
-                self.weights[i] = 1.0 / self.num_particles
+            if guided:
+                new_poses = sensor_guided_poses(
+                    self.map, reading, self.rng, count, max_range)
+                for j, i in enumerate(indices):
+                    self.poses[i] = new_poses[j]
+                    self.weights[i] = 1.0 / self.num_particles
+            else:
+                for i in indices:
+                    pose = self.map.random_free_pose(self.rng)
+                    self.poses[i] = (pose.x, pose.y, pose.theta)
+                    self.weights[i] = 1.0 / self.num_particles
             self.weights /= np.sum(self.weights)
 
         effective_particles = 1.0 / float(np.sum(self.weights ** 2))
@@ -134,17 +142,17 @@ class AugmentedMCL(ParticleFilter):
         self.w_fast = 0.0
         self.last_injection_rate = 0.0
 
-    def _observation_quality(self, reading: SensorReading,
+    def _observation_quality(self, raw_weights: np.ndarray,
+                             reading: SensorReading,
                              max_range: float) -> float:
         """Compute an absolute observation quality metric (0–1).
 
-        Uses the mean per-beam Gaussian likelihood of the best particle.
-        Unlike the normalized log-product weights used for resampling, this
-        metric is *absolute*: it drops genuinely when no particle matches
-        the sensor reading, which is exactly what the Augmented MCL
-        exponential averages need to detect kidnapping.
+        Finds the particle with the highest raw likelihood this step, then
+        computes its mean per-beam Gaussian likelihood as an absolute score.
+        Unlike the normalized log-product weights, this metric genuinely
+        drops when no particle matches the sensor reading.
         """
-        best = int(np.argmax(self.weights))
+        best = int(np.argmax(raw_weights))
         origin = self.poses[best:best + 1]
         predicted = _batch_raycast(self.map, origin, reading.angles, max_range)[0]
         residual = np.abs(predicted - reading.ranges)
@@ -156,9 +164,9 @@ class AugmentedMCL(ParticleFilter):
         raw_weights = likelihood(self.map, self.poses, reading, max_range)
 
         # Compute an absolute observation quality for the exponential
-        # averages — this must NOT be the normalized weights (which always
-        # sum to 1) but an absolute metric that drops on kidnapping.
-        w_avg = self._observation_quality(reading, max_range)
+        # averages — uses the best particle by raw likelihood (not stale
+        # weights, which are all 1/N after resampling).
+        w_avg = self._observation_quality(raw_weights, reading, max_range)
 
         # Update exponential averages.
         if self.w_slow == 0.0:
@@ -174,10 +182,8 @@ class AugmentedMCL(ParticleFilter):
         # never stops exploring entirely — this is what allows recovery
         # even when the filter has converged to the wrong location.
         p_adaptive = max(0.0, 1.0 - self.w_fast / (self.w_slow + 1e-300))
-        # Clamp between 5% floor (always explore) and 25% ceiling (don't
-        # overwhelm correct particles — too much injection prevents
-        # convergence after the filter finds the right location).
-        p_random = min(0.25, max(0.05, p_adaptive))
+        # Clamp between 5% floor (always explore) and 30% ceiling.
+        p_random = min(0.30, max(0.05, p_adaptive))
         self.last_injection_rate = p_random
 
         # Apply raw weights.
@@ -188,14 +194,23 @@ class AugmentedMCL(ParticleFilter):
             total = 1.0
         self.weights /= total
 
-        # Inject random particles proportional to p_random.
+        # Inject particles proportional to p_random.
+        # Use sensor-guided injection when p_adaptive is elevated (recovery),
+        # random injection at the floor (normal tracking).
         count = max(1, min(int(self.num_particles * p_random),
                            self.num_particles))
         indices = self.rng.choice(self.num_particles, count, replace=False)
-        for i in indices:
-            pose = self.map.random_free_pose(self.rng)
-            self.poses[i] = (pose.x, pose.y, pose.theta)
-            self.weights[i] = 1.0 / self.num_particles
+        if p_adaptive > 0.05:
+            new_poses = sensor_guided_poses(
+                self.map, reading, self.rng, count, max_range)
+            for j, i in enumerate(indices):
+                self.poses[i] = new_poses[j]
+                self.weights[i] = 1.0 / self.num_particles
+        else:
+            for i in indices:
+                pose = self.map.random_free_pose(self.rng)
+                self.poses[i] = (pose.x, pose.y, pose.theta)
+                self.weights[i] = 1.0 / self.num_particles
         self.weights /= np.sum(self.weights)
 
         # Resample if needed.

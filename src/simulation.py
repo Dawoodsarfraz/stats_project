@@ -64,14 +64,16 @@ def run_simulation(map_: GridMap, num_particles: int = 800,
     trace = []
 
     # Number of steps after kidnapping to keep high injection (basic PF only).
-    recovery_window = 60
+    recovery_window = 100
 
     for step in range(steps):
         if kidnapping_step == step:
             true_pose = kidnapping_pose or map_.random_free_pose(rng)
             if not use_augmented_mcl:
-                # Basic PF needs manual help — redistribute 80% of particles.
-                pf.initialize_uniform_fraction(0.8)
+                # Basic PF needs manual help — redistribute all particles
+                # uniformly. The sensor-guided injection in subsequent steps
+                # will steer them toward the correct location.
+                pf.initialize_uniform()
             # Augmented MCL detects the kidnapping automatically from the
             # likelihood drop — no manual injection needed.
 
@@ -113,11 +115,14 @@ def run_simulation(map_: GridMap, num_particles: int = 800,
                                   if kidnapping_step is not None and step >= kidnapping_step
                                   else None)
             if steps_since_kidnap is not None and steps_since_kidnap <= recovery_window:
-                injection = 0.20
+                injection = 0.30
+                use_guided = True
             else:
                 injection = pf.injection_fraction
+                use_guided = False
             effective = pf.update(reading, max_range=5.0,
-                                  injection_fraction=injection)
+                                  injection_fraction=injection,
+                                  guided=use_guided)
             inj_rate = 0.0
 
         estimate = pf.estimate()

@@ -121,3 +121,49 @@ def likelihood(map_: GridMap, particle_poses: np.ndarray,
     weights = np.exp(log_total)
 
     return np.clip(weights, 1e-300, 1.0)
+
+
+def sensor_guided_poses(map_: GridMap, reading: SensorReading,
+                        rng: np.random.Generator, n_poses: int,
+                        max_range: float = 5.0,
+                        n_candidates: int | None = None) -> np.ndarray:
+    """Generate pose hypotheses biased toward sensor-consistent locations.
+
+    Generates many random candidate poses, scores them with a coarse
+    likelihood (fewer beams, wider std), and samples proportionally.
+    This produces particles near the true pose much more reliably than
+    purely random injection — critical for recovery after kidnapping.
+
+    Returns an (n_poses, 3) array of [x, y, theta].
+    """
+    if n_candidates is None:
+        # Fixed pool of candidates — enough to cover the map well,
+        # but capped so raycasting stays fast at high particle counts.
+        n_candidates = min(n_poses * 30, 3000)
+
+    # Generate random candidate poses.
+    cands = np.empty((n_candidates, 3))
+    for i in range(n_candidates):
+        p = map_.random_free_pose(rng)
+        cands[i] = (p.x, p.y, p.theta)
+
+    # Score with a coarse likelihood: every 4th beam (9 beams), std=0.4.
+    coarse_idx = np.arange(0, len(reading.angles), 4)
+    coarse_angles = reading.angles[coarse_idx]
+    coarse_ranges = reading.ranges[coarse_idx]
+
+    predicted = _batch_raycast(map_, cands, coarse_angles, max_range)
+    residual = predicted - coarse_ranges[np.newaxis, :]
+    log_beam = -0.5 * (residual / 0.4) ** 2
+    log_total = np.sum(log_beam, axis=1)
+    log_total -= np.max(log_total)
+    scores = np.exp(log_total)
+
+    total = np.sum(scores)
+    if total > 0:
+        probs = scores / total
+        chosen = rng.choice(n_candidates, n_poses, p=probs, replace=True)
+    else:
+        chosen = rng.choice(n_candidates, n_poses, replace=True)
+
+    return cands[chosen]
