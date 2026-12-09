@@ -124,7 +124,7 @@ stats_project/
 1. **Clone the repository**:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/Dawoodsarfraz/stats_project.git
 cd stats_project
 ```
 
