@@ -1,4 +1,4 @@
-# Robot Kidnapping — Particle Filter Localization
+# Resilient 2D Mobile Robot Localization Under Kidnapping and Perceptual Aliasing
 
 A 2D mobile robot localization system using particle filters with simulated LiDAR, demonstrating autonomous recovery from the **kidnapped robot problem**. Implements both a **Basic Particle Filter** and **Augmented Monte Carlo Localization (MCL)** with sensor-guided particle injection for reliable re-localization.
 
